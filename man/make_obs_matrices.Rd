@@ -51,10 +51,29 @@ A named list:
 \code{theta_max_n}.}
 \item{\code{w}}{Numeric vector of sample weights.}
 }
+Rows of \code{df} with a missing covariate, \code{matric_head} or \code{theta_n} are
+dropped, with a message, because a non-finite target makes the whole
+batch loss NaN and so destroys every weight in one step. \code{N} is
+therefore the number of usable rows, not \code{nrow(df)}; the attributes
+\code{rows_kept} (indices into \code{df}) and \code{n_dropped} record which.
 }
 \description{
 Converts a prepared data frame into the arrays needed for training or
 evaluation: a 3-D sequence array \code{Xseq} (shape \verb{[N, K, p+1]}) and
 companion vectors \code{pf}, \code{y}, and sample weights \code{w}.
+}
+\examples{
+df <- prepare_swrc_data(swrc_example, depth_col = "depth")
+x  <- c("clay", "silt", "bd_gcm3", "soc", "Depth_num")
+sc <- fit_minmax(df, x)
+m  <- make_obs_matrices(df, x, sc, K = 16L)
+dim(m$Xseq)   # [N, K, p + 1]
+range(m$pf)   # normalised to [0, 1]
+
+# swrc_example carries missing water contents by design, so some rows
+# are dropped and N is smaller than nrow(df):
+c(rows_in = nrow(df), rows_used = dim(m$Xseq)[1],
+  dropped = attr(m, "n_dropped"))
+
 }
 \keyword{internal}

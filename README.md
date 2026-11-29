@@ -6,7 +6,7 @@
 [![pkgdown](https://github.com/HugoMachadoRodrigues/soilFlux/actions/workflows/pkgdown.yaml/badge.svg)](https://hugomachadorodrigues.github.io/soilFlux/)
 [![Lifecycle: experimental](https://img.shields.io/badge/lifecycle-experimental-orange.svg)](https://lifecycle.r-lib.org/articles/stages.html#experimental)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.18990856.svg)](https://doi.org/10.5281/zenodo.18990856)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.18990855.svg)](https://doi.org/10.5281/zenodo.18990855)
 <!-- badges: end -->
 
 > **Physics-informed CNN1D for estimating the complete soil water retention
@@ -172,22 +172,89 @@ dry end uses `norouzi_lambdas("smooth")` (λ₃ = 10).
 ## Performance
 
 <p align="center">
-  <img src="man/figures/pred_obs.png" width="380"
-       alt="Predicted vs observed volumetric water content" />
+  <img src="man/figures/pred_obs.png" width="620"
+       alt="Predicted versus observed water content on 2616 measurements from 113 held-out NCSS pedons, coloured by pF; R2 0.765, RMSE 0.054, MAE 0.039" />
 </p>
 
-Typical performance on held-out test pedons across texture classes:
+Measured on 2616 retention points from 462 curves over 113 **held-out
+pedons** of the USDA NCSS Lab Data Mart, with the published configuration
+(monotone head, Norouzi et al. 2025 weights). Pedons, not horizons, were
+held out, so no part of a test profile was seen in training:
 
-| Metric | Value |
-|--------|-------|
-| R² | ≥ 0.97 |
-| RMSE | < 0.030 m³ m⁻³ |
-| MAE  | < 0.020 m³ m⁻³ |
-| Bias | < 0.005 m³ m⁻³ |
+| Metric | soilFlux | Rosetta 3 (texture + BD) | Rosetta 2 (texture) |
+|--------|----------|--------------------------|---------------------|
+| R² (pooled) | **0.765** | 0.605 | 0.626 |
+| R² (within-pedon) | **0.521** | 0.197 | 0.238 |
+| RMSE (m³ m⁻³) | **0.054** | 0.070 | 0.068 |
+| MAE (m³ m⁻³) | **0.039** | 0.055 | 0.053 |
+| Bias (m³ m⁻³) | 0.009 | — | — |
 
-Results vary with dataset size, texture distribution, and number of training
-epochs. See the [package vignette](https://hugomachadorodrigues.github.io/soilFlux/articles/introduction.html)
+The within-pedon R² is the demanding number: it measures the shape of each
+individual curve rather than the spread between soils, and it is where a
+continuous PTF has to earn its keep. Results vary with dataset size, texture
+distribution and training length. The full comparison, including ablations
+that isolate what the monotone architecture and the physics residuals each
+contribute, is in the accompanying article.
+
+See the [package vignette](https://hugomachadorodrigues.github.io/soilFlux/articles/introduction.html)
 for a reproducible workflow.
+
+---
+
+## Tutorials & vignettes
+
+| Vignette | Description |
+|---|---|
+| [**Introduction**](https://hugomachadorodrigues.github.io/soilFlux/articles/introduction.html) | Package overview, quick start, and core API walkthrough |
+| [**Pedometric workflow with KSSL data**](https://hugomachadorodrigues.github.io/soilFlux/articles/pedometric-workflow.html) | End-to-end workflow following the USDA KSSL data model. The `fetchKSSL()` download step is shown but not executed — all code that runs uses the synthetic `swrc_example` |
+
+### Pedometric workflow — what's covered
+
+The pedometric workflow tutorial walks through a complete data-science pipeline
+following the USDA KSSL data model.  The download step is shown but **not
+executed**; every chunk that runs does so on the package's synthetic
+`swrc_example` dataset:
+
+1. **Data harmonisation** — depth standardisation with Bishop et al. (1999)
+   mass-preserving quadratic splines (`mpspline2`) to five standard intervals
+   (0–5, 5–15, 15–30, 30–60, 60–100 cm).
+2. **Texture analysis** — USDA texture classification, visualisation on a
+   fully drawn texture triangle (filled class regions, boundary lines, class
+   labels) using a pure ggplot2 ternary projection.
+3. **Model training** — `fit_swrc()` on a 70 / 15 / 15 train/val/test split;
+   training history plotted on a log₁₊ scale to show both the physics and
+   data loss components clearly.
+4. **Dense prediction & extrapolation** — `predict_swrc_dense()` generates
+   500-point continuous SWRC curves extrapolated from pF −2 to 7.6, well
+   beyond the measured pressure range.
+5. **Evaluation** — scatter plot of predicted vs. observed θ with depth
+   colour coding; per-texture-class performance metrics.
+6. **Vertical profile** — field capacity (pF 2.0) and wilting point (pF 4.2)
+   plotted against depth for a visual agronomic interpretation.
+
+```r
+vignette("pedometric-workflow", package = "soilFlux")
+```
+
+---
+
+## Data and redistribution
+
+**`soilFlux` does not bundle or redistribute any USDA-NRCS KSSL/NCSS, OSSL, or
+other third-party soil dataset.**
+
+The only dataset shipped with the package is `swrc_example`, and it is
+**synthetic**: it is generated by `data-raw/create_example_data.R` from van
+Genuchten (1980) curves under `set.seed(2025)` and contains no measured record
+(see `?swrc_example`).  Any soil profile identifier appearing in the vignettes
+(`EXAMPLE-001`, `EXAMPLE-002`) is fictitious, as is every console output shown
+in a fenced block.
+
+Real soil characterisation data must be obtained by the user at runtime through
+the official upstream tooling — for KSSL/NCSS that is `soilDB::fetchKSSL()`.
+`soilDB`, `aqp` and `mpspline2` are declared under `Suggests`, and every chunk
+that touches the network is `eval = FALSE`, so nothing is downloaded at build,
+check, or install time.
 
 ---
 
@@ -206,6 +273,14 @@ tensorflow::install_tensorflow()
 ---
 
 ## Quick start
+
+This runs on `swrc_example`, the **synthetic** dataset bundled with the
+package (see *Example data* below). It is generated from the van Genuchten
+equation, so a fit on it is far easier than a fit on measured soil, and the
+accuracy below says nothing about performance on real pedons. It also
+carries missing water contents by design, which is why rows are dropped.
+Exact values will differ between machines, because TensorFlow fits are not
+bit-reproducible across platforms.
 
 ```r
 library(soilFlux)
@@ -236,10 +311,12 @@ fit <- fit_swrc(
 
 # 3. Evaluate on test set ──────────────────────────────────────────────────
 evaluate_swrc(fit, test_df)
+#> make_obs_matrices(): dropped 9 of 720 rows with a missing covariate,
+#>   head or theta_n.
 #> # A tibble: 1 × 4
-#>      R2   RMSE    MAE   Bias
-#>   <dbl>  <dbl>  <dbl>  <dbl>
-#> 1 0.974 0.0241 0.0163 0.0012
+#>      R2   RMSE    MAE     n
+#>   <dbl>  <dbl>  <dbl> <int>
+#> 1 0.833 0.0915 0.0744   709
 
 # 4. Predict the full continuous curve ─────────────────────────────────────
 dense <- predict_swrc_dense(fit, newdata = test_df, n_points = 500)
@@ -262,7 +339,7 @@ plot_swrc(dense, obs_points = test_df,
 | `predict_swrc()` | Predict θ at specific pF / head values |
 | `predict_swrc_dense()` | Predict full continuous SWRC curves |
 | `predict_theta_s()` | Extract modelled saturated water content |
-| `evaluate_swrc()` | R², RMSE, MAE, Bias on a test set |
+| `evaluate_swrc()` | R², RMSE, MAE and the number of complete pairs on a test set |
 | `swrc_metrics()` | Per-pedon regression metrics |
 | `norouzi_lambdas()` | Default loss-weight configurations |
 | `build_residual_sets()` | Physics collocation points |
@@ -284,8 +361,12 @@ If you use soilFlux, please cite:
 **Package:**
 
 > Rodrigues, H. (2026). *soilFlux: Physics-Informed Neural Networks for Soil
-> Water Retention Curves*. R package version 0.1.4.
-> <https://doi.org/10.5281/zenodo.18990856>
+> Water Retention Curves*. R package version 0.1.9.
+> <https://doi.org/10.5281/zenodo.18990855>
+
+The DOI above is the all-versions ("concept") DOI, which always resolves to
+the most recent archived release. To cite one exact version, use its own
+fixed DOI from <https://doi.org/10.5281/zenodo.18990855>.
 
 **Original architecture:**
 
@@ -302,3 +383,21 @@ citation("soilFlux")
 ## License
 
 MIT © 2026 Hugo Rodrigues
+
+---
+
+<p align="center">
+  Made with ❤️ by <strong>Hugo Rodrigues</strong> &nbsp;·&nbsp; Physics-Informed ML for Soil Science
+  <br/><br/>
+  <a href="https://x.com/Hugo_MRodrigues" title="X / Twitter">
+    <img src="https://img.shields.io/badge/X-%23000000.svg?style=flat&logo=X&logoColor=white" alt="X / Twitter" />
+  </a>
+  &nbsp;
+  <a href="https://orcid.org/0000-0002-8070-8126" title="ORCID">
+    <img src="https://img.shields.io/badge/ORCID-0000--0002--8070--8126-A6CE39?style=flat&logo=ORCID&logoColor=white" alt="ORCID" />
+  </a>
+  &nbsp;
+  <a href="https://www.researchgate.net/profile/Hugo-Rodrigues-12" title="ResearchGate">
+    <img src="https://img.shields.io/badge/ResearchGate-00CCBB?style=flat&logo=ResearchGate&logoColor=white" alt="ResearchGate" />
+  </a>
+</p>

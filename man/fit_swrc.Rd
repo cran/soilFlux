@@ -15,6 +15,7 @@ fit_swrc(
   batch_size = 256L,
   patience = 5L,
   K = 64L,
+  monotone = TRUE,
   lambdas = norouzi_lambdas("norouzi"),
   S1 = 1500L,
   S2 = 500L,
@@ -26,6 +27,7 @@ fit_swrc(
   pF1_neg = 7.6,
   pF_sat_min = -2,
   pF_sat_max = -0.3,
+  s3_form = c("inequality", "equality"),
   wet_split_cm = 4.2,
   w_wet = 1,
   w_dry = 1,
@@ -60,6 +62,14 @@ fit_swrc(
 
 \item{K}{Number of knot points (default \code{64L}).}
 
+\item{monotone}{Logical scalar. Passed to \code{\link[=build_swrc_model]{build_swrc_model()}}. \code{TRUE}
+(default) uses the monotone integral head, which guarantees
+\eqn{\partial \theta / \partial pF \le 0}; \code{FALSE} fits the same
+backbone with a free output head, as an ablation control. It is not a
+modelling recommendation, and \code{predict_theta_s()} refuses to run on a
+model fitted with \code{FALSE}, because \eqn{\theta_s} is then not
+identified.}
+
 \item{lambdas}{Named list of loss weights; use \code{\link[=norouzi_lambdas]{norouzi_lambdas()}}
 to generate (default: \code{norouzi_lambdas("norouzi")}).}
 
@@ -77,11 +87,24 @@ to generate (default: \code{norouzi_lambdas("norouzi")}).}
 
 \item{pF_sat_max}{Upper pF for S4 (default \code{-0.3}).}
 
+\item{s3_form}{Form of the S3 dry-end residual, \code{"inequality"}
+(default, reproducing Norouzi et al. 2025) or \code{"equality"}, which pins
+theta(pF1) at zero instead of merely bounding it above. See
+\code{\link[=compute_physics_loss]{compute_physics_loss()}} for why the two differ in their consequences.}
+
 \item{wet_split_cm}{Matric head (cm) separating wet/dry end (default \code{4.2}).}
 
-\item{w_wet}{Sample weight for wet observations (default \code{1.0}).}
+\item{w_wet}{Per-observation sample weight for wet observations
+(default \code{1.0}). Note that this is a \emph{second} wet/dry weighting: it is
+applied to each observation inside the data loss, which \code{lambdas}
+already weights by term through \code{lambda_wet} and \code{lambda_dry}. Both
+split the data at the same \code{wet_split_cm}, so the two multiply.
+Leaving these at \code{1.0} and changing \code{lambdas} is the published
+behaviour; setting \code{w_dry = 10} on top of \code{lambda_dry = 10} weights the
+dry end a hundredfold, not tenfold.}
 
-\item{w_dry}{Sample weight for dry observations (default \code{1.0}).}
+\item{w_dry}{Per-observation sample weight for dry observations
+(default \code{1.0}). See \code{w_wet}.}
 
 \item{pf_left}{Left pF domain boundary (default \code{-2.0}).}
 
@@ -96,6 +119,9 @@ An S3 object of class \code{swrc_fit}, a named list containing:
 \describe{
 \item{\code{theta_model}}{The fitted Keras model.}
 \item{\code{param_model}}{The theta_s extractor model.}
+\item{\code{monotone}}{Whether the monotone integral head was used.}
+\item{\code{hidden},\code{dropout}}{Architecture settings, kept so that
+\code{\link[=save_swrc_model]{save_swrc_model()}} can rebuild the identical graph.}
 \item{\code{x_inputs}}{Covariate names used.}
 \item{\code{scaler}}{Fitted min-max scaler.}
 \item{\code{K}}{Number of knot points.}
@@ -117,10 +143,34 @@ a fitted object for prediction and evaluation.
 \examples{
 \donttest{
 if (reticulate::py_module_available("tensorflow")) {
-  df  <- prepare_swrc_data(swrc_example, depth_col = "depth")
-  fit <- fit_swrc(df,
-                  x_inputs = c("clay", "silt", "bd_gcm3", "soc", "Depth_num"),
-                  epochs = 2L, verbose = FALSE)
+  # Deliberately small and fast: 20 pedons, K = 16, 50 collocation
+  # points per residual set, 2 epochs. These settings demonstrate the
+  # interface and fit nothing worth using; the vignette has a realistic
+  # configuration.
+  d  <- prepare_swrc_data(swrc_example, depth_col = "depth")
+  d  <- d[d$PEDON_ID \%in\% utils::head(unique(d$PEDON_ID), 20L), ]
+  x  <- c("clay", "silt", "bd_gcm3", "soc", "Depth_num")
+  SM <- list(K = 16L, S1 = 50L, S2 = 50L, S3 = 50L, S4 = 50L,
+             epochs = 2L, verbose = FALSE)
+
+  # Published configuration: monotone head, inequality S3.
+  fit <- do.call(fit_swrc, c(list(train_df = d, x_inputs = x), SM))
+  fit
+
+  # S3 as an equality instead. The published inequality is satisfied by
+  # any non-positive value, so under a decreasing curve it drives the
+  # whole dry end below zero and collides with S2; the equality pins
+  # theta(pF 7.6) at zero and removes that conflict.
+  eq <- do.call(fit_swrc,
+                c(list(train_df = d, x_inputs = x,
+                       s3_form = "equality"), SM))
+
+  # Ablation control: same backbone, free output head. Use it to measure
+  # what the monotone architecture contributes; it is not a modelling
+  # recommendation, and theta_s is not identified in such a fit.
+  free <- do.call(fit_swrc,
+                  c(list(train_df = d, x_inputs = x,
+                         monotone = FALSE), SM))
 }
 }
 

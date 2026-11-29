@@ -29,11 +29,16 @@ NULL
 #' @examples
 #' \donttest{
 #' if (reticulate::py_module_available("tensorflow")) {
-#'   df   <- prepare_swrc_data(swrc_example, depth_col = "depth")
-#'   fit  <- fit_swrc(df,
-#'                    x_inputs = c("clay", "silt", "bd_gcm3", "soc", "Depth_num"),
-#'                    epochs = 2L, verbose = FALSE)
-#'   pred <- predict_swrc(fit, newdata = df)
+#'   # A deliberately small, fast fit: 20 pedons, K = 16 and 50 collocation
+#'   # points per residual set. The point here is the interface, not the
+#'   # model -- see the vignette for a realistic configuration.
+#'   d  <- prepare_swrc_data(swrc_example, depth_col = "depth")
+#'   d  <- d[d$PEDON_ID %in% utils::head(unique(d$PEDON_ID), 20L), ]
+#'   x  <- c("clay", "silt", "bd_gcm3", "soc", "Depth_num")
+#'   SM <- list(K = 16L, S1 = 50L, S2 = 50L, S3 = 50L, S4 = 50L,
+#'              epochs = 2L, verbose = FALSE)
+#'   fit <- do.call(fit_swrc, c(list(train_df = d, x_inputs = x), SM))
+#'   pred <- predict_swrc(fit, newdata = d)
 #' }
 #' }
 #'
@@ -91,7 +96,9 @@ predict_swrc <- function(object, newdata, pf = NULL, heads = NULL, ...) {
 #'   `PEDON_ID`, `Depth_num`, `Depth_label`, and `Texture`.
 #' @param n_points   Number of equally spaced pF points (default `1000`).
 #' @param pf_range   Numeric vector of length 2: min and max pF values for
-#'   the output grid (default `c(-2, 7.6)`).
+#'   the output grid. The default `NULL` inherits the range the model was
+#'   fitted over, `c(object$pf_left, object$pf_right)`, which is
+#'   `c(-2, 7.6)` only when the fit used the default boundaries.
 #' @param id_cols    Character vector of columns used to identify profiles
 #'   (default `c("PEDON_ID","Depth_num","Depth_label","Texture")`).
 #'
@@ -102,11 +109,16 @@ predict_swrc <- function(object, newdata, pf = NULL, heads = NULL, ...) {
 #' @examples
 #' \donttest{
 #' if (reticulate::py_module_available("tensorflow")) {
-#'   df    <- prepare_swrc_data(swrc_example, depth_col = "depth")
-#'   fit   <- fit_swrc(df,
-#'                     x_inputs = c("clay", "silt", "bd_gcm3", "soc", "Depth_num"),
-#'                     epochs = 2L, verbose = FALSE)
-#'   dense <- predict_swrc_dense(fit, newdata = df, n_points = 50)
+#'   # A deliberately small, fast fit: 20 pedons, K = 16 and 50 collocation
+#'   # points per residual set. The point here is the interface, not the
+#'   # model -- see the vignette for a realistic configuration.
+#'   d  <- prepare_swrc_data(swrc_example, depth_col = "depth")
+#'   d  <- d[d$PEDON_ID %in% utils::head(unique(d$PEDON_ID), 20L), ]
+#'   x  <- c("clay", "silt", "bd_gcm3", "soc", "Depth_num")
+#'   SM <- list(K = 16L, S1 = 50L, S2 = 50L, S3 = 50L, S4 = 50L,
+#'              epochs = 2L, verbose = FALSE)
+#'   fit <- do.call(fit_swrc, c(list(train_df = d, x_inputs = x), SM))
+#'   dense <- predict_swrc_dense(fit, newdata = d, n_points = 50)
 #' }
 #' }
 #'
@@ -186,11 +198,45 @@ predict_swrc_dense <- function(object, newdata,
 #' @param object  A `swrc_fit` object.
 #' @param newdata Data frame with covariate columns.
 #'
+#' @examples
+#' \donttest{
+#' if (reticulate::py_module_available("tensorflow")) {
+#'   # A deliberately small, fast fit: 20 pedons, K = 16 and 50 collocation
+#'   # points per residual set. The point here is the interface, not the
+#'   # model -- see the vignette for a realistic configuration.
+#'   d  <- prepare_swrc_data(swrc_example, depth_col = "depth")
+#'   d  <- d[d$PEDON_ID %in% utils::head(unique(d$PEDON_ID), 20L), ]
+#'   x  <- c("clay", "silt", "bd_gcm3", "soc", "Depth_num")
+#'   SM <- list(K = 16L, S1 = 50L, S2 = 50L, S3 = 50L, S4 = 50L,
+#'              epochs = 2L, verbose = FALSE)
+#'   fit <- do.call(fit_swrc, c(list(train_df = d, x_inputs = x), SM))
+#'   head(predict_theta_s(fit, d))
+#'
+#'   # Refused on a free-head model, where theta_s is not identified:
+#'   free <- do.call(fit_swrc,
+#'                   c(list(train_df = d, x_inputs = x, monotone = FALSE), SM))
+#'   try(predict_theta_s(free, d))
+#' }
+#' }
+#'
 #' @return Numeric vector of theta_s values (m3/m3).
 #'
 #' @export
 predict_theta_s <- function(object, newdata) {
   stopifnot(inherits(object, "swrc_fit"))
+
+  ## In the monotone head theta_s IS the curve at pF = 0, because the
+  ## cumulative integral is zero there, so it is identified by the data loss.
+  ## In the free head (monotone = FALSE) theta_hat no longer passes through
+  ## theta_s and nothing in the loss supervises it, so that branch of the
+  ## network receives no gradient and keeps its random initialisation.
+  ## Returning it would be returning noise, so refuse instead.
+  if (isFALSE(object$monotone))
+    rlang::abort(paste0(
+      "theta_s is not identified in a model fitted with monotone = FALSE: ",
+      "the free output head bypasses it, so it receives no gradient and ",
+      "retains its random initialisation. Use predict_swrc(object, newdata, ",
+      "pf = 0) for the curve at saturation instead."))
   tf  <- tensorflow::tf
   tpl <- reticulate::tuple
 

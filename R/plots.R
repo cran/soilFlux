@@ -36,7 +36,6 @@ NULL
 #' @return A `ggplot` object.
 #'
 #' @examples
-#' \donttest{
 #' pred_curves <- data.frame(
 #'   PEDON_ID = rep(c("P1", "P2"), each = 5),
 #'   pF       = rep(c(0, 1, 2, 3, 4), 2),
@@ -44,7 +43,6 @@ NULL
 #'                0.38, 0.32, 0.25, 0.16, 0.07)
 #' )
 #' plot_swrc(pred_curves, group_col = "PEDON_ID")
-#' }
 #'
 #' @importFrom ggplot2 ggplot aes geom_path geom_point facet_grid
 #'   scale_x_continuous scale_y_continuous labs theme_bw theme element_rect
@@ -164,13 +162,11 @@ plot_swrc <- function(pred_curves,
 #' @return A `ggplot` object.
 #'
 #' @examples
-#' \donttest{
 #' df_plot <- data.frame(
 #'   theta_n         = c(0.30, 0.25, 0.20, 0.15, 0.10),
 #'   theta_predicted = c(0.28, 0.26, 0.22, 0.14, 0.11)
 #' )
 #' plot_pred_obs(df_plot)
-#' }
 #'
 #' @importFrom ggplot2 ggplot aes geom_point geom_abline geom_smooth
 #'   geom_text coord_equal labs theme_bw theme facet_wrap element_rect
@@ -278,13 +274,11 @@ plot_pred_obs <- function(df,
 #' @return A `ggplot` object.
 #'
 #' @examples
-#' \donttest{
 #' m1 <- swrc_metrics(c(0.30, 0.25, 0.20), c(0.28, 0.26, 0.22)) |>
 #'   dplyr::mutate(model = "Model 1")
 #' m2 <- swrc_metrics(c(0.30, 0.25, 0.20), c(0.29, 0.24, 0.21)) |>
 #'   dplyr::mutate(model = "Model 2")
 #' plot_swrc_metrics(dplyr::bind_rows(m1, m2))
-#' }
 #'
 #' @importFrom ggplot2 ggplot aes geom_col facet_wrap scale_fill_brewer
 #'   labs theme_bw theme element_text element_blank element_rect
@@ -339,21 +333,38 @@ plot_swrc_metrics <- function(metrics_df,
 #' Plot training loss history
 #'
 #' Plots the per-epoch training and (optionally) validation loss from the
-#' `history` slot of a `swrc_fit` object.
+#' `history` slot of a `swrc_fit` object.  A log(1 + x) y-axis is used so
+#' that both the (larger) composite training loss and the (small) validation
+#' MSE remain clearly visible on the same panel.
 #'
 #' @param fit       A `swrc_fit` object.
 #' @param loss_col  Column in `fit$history` to display (default `"loss"`).
 #' @param val_col   Validation loss column (default `"val_mse"`).
 #'   Pass `NULL` to omit.
+#' @param log_scale Logical; apply `log1p` transformation to the y-axis
+#'   (default `TRUE`).
 #' @param base_size Base font size (default `12`).
 #'
 #' @return A `ggplot` object.
 #'
-#' @importFrom ggplot2 ggplot aes geom_line labs theme_bw
+#' @examples
+#' # plot_training_history() reads only `fit$history`, so a minimal
+#' # swrc_fit carrying one is enough to draw the curve without TensorFlow.
+#' h <- data.frame(
+#'   epoch   = 1:20,
+#'   loss    = 1 / (1:20),
+#'   val_mse = 1 / (1:20) + 0.01
+#' )
+#' fake <- structure(list(history = h), class = "swrc_fit")
+#' plot_training_history(fake)
+#'
+#' @importFrom ggplot2 ggplot aes geom_line scale_colour_manual
+#'   scale_y_continuous labs theme_bw
 #' @export
 plot_training_history <- function(fit,
                                   loss_col  = "loss",
                                   val_col   = "val_mse",
+                                  log_scale = TRUE,
                                   base_size = 12) {
   stopifnot(inherits(fit, "swrc_fit"), !is.null(fit$history))
   h <- fit$history
@@ -371,11 +382,20 @@ plot_training_history <- function(fit,
     )
   }
 
-  p +
+  p <- p +
     ggplot2::scale_colour_manual(
       values = c(Training = "steelblue4", Validation = "tomato3")
     ) +
     ggplot2::labs(x = "Epoch", y = "Loss", colour = NULL,
                   title = "Training history") +
     ggplot2::theme_bw(base_size = base_size)
+
+  if (log_scale) {
+    p <- p + ggplot2::scale_y_continuous(
+      trans  = "log1p",
+      labels = function(x) formatC(x, format = "g", digits = 3)
+    )
+  }
+
+  p
 }

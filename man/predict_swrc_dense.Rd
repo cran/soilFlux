@@ -21,7 +21,9 @@ predict_swrc_dense(
 \item{n_points}{Number of equally spaced pF points (default \code{1000}).}
 
 \item{pf_range}{Numeric vector of length 2: min and max pF values for
-the output grid (default \code{c(-2, 7.6)}).}
+the output grid. The default \code{NULL} inherits the range the model was
+fitted over, \code{c(object$pf_left, object$pf_right)}, which is
+\code{c(-2, 7.6)} only when the fit used the default boundaries.}
 
 \item{id_cols}{Character vector of columns used to identify profiles
 (default \code{c("PEDON_ID","Depth_num","Depth_label","Texture")}).}
@@ -38,11 +40,16 @@ across a dense grid of pF values and returns a tidy long-format tibble.
 \examples{
 \donttest{
 if (reticulate::py_module_available("tensorflow")) {
-  df    <- prepare_swrc_data(swrc_example, depth_col = "depth")
-  fit   <- fit_swrc(df,
-                    x_inputs = c("clay", "silt", "bd_gcm3", "soc", "Depth_num"),
-                    epochs = 2L, verbose = FALSE)
-  dense <- predict_swrc_dense(fit, newdata = df, n_points = 50)
+  # A deliberately small, fast fit: 20 pedons, K = 16 and 50 collocation
+  # points per residual set. The point here is the interface, not the
+  # model -- see the vignette for a realistic configuration.
+  d  <- prepare_swrc_data(swrc_example, depth_col = "depth")
+  d  <- d[d$PEDON_ID \%in\% utils::head(unique(d$PEDON_ID), 20L), ]
+  x  <- c("clay", "silt", "bd_gcm3", "soc", "Depth_num")
+  SM <- list(K = 16L, S1 = 50L, S2 = 50L, S3 = 50L, S4 = 50L,
+             epochs = 2L, verbose = FALSE)
+  fit <- do.call(fit_swrc, c(list(train_df = d, x_inputs = x), SM))
+  dense <- predict_swrc_dense(fit, newdata = d, n_points = 50)
 }
 }
 

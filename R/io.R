@@ -23,10 +23,15 @@ NULL
 #' @examples
 #' \donttest{
 #' if (reticulate::py_module_available("tensorflow")) {
-#'   df  <- prepare_swrc_data(swrc_example, depth_col = "depth")
-#'   fit <- fit_swrc(df,
-#'                   x_inputs = c("clay", "silt", "bd_gcm3", "soc", "Depth_num"),
-#'                   epochs = 2L, verbose = FALSE)
+#'   # A deliberately small, fast fit: 20 pedons, K = 16 and 50 collocation
+#'   # points per residual set. The point here is the interface, not the
+#'   # model -- see the vignette for a realistic configuration.
+#'   d  <- prepare_swrc_data(swrc_example, depth_col = "depth")
+#'   d  <- d[d$PEDON_ID %in% utils::head(unique(d$PEDON_ID), 20L), ]
+#'   x  <- c("clay", "silt", "bd_gcm3", "soc", "Depth_num")
+#'   SM <- list(K = 16L, S1 = 50L, S2 = 50L, S3 = 50L, S4 = 50L,
+#'              epochs = 2L, verbose = FALSE)
+#'   fit <- do.call(fit_swrc, c(list(train_df = d, x_inputs = x), SM))
 #'   save_swrc_model(fit, dir = tempdir(), name = "model_test")
 #' }
 #' }
@@ -43,10 +48,16 @@ save_swrc_model <- function(fit,
 
   fit$theta_model$save_weights(wt_path)
 
+  ## The metadata must carry EVERY argument build_swrc_model() needs, or the
+  ## reconstructed graph will not match the saved weights. monotone, hidden and
+  ## dropout are therefore stored alongside K.
   meta <- list(
     x_inputs     = fit$x_inputs,
     n_covariates = length(fit$x_inputs),
     K            = fit$K,
+    monotone     = fit$monotone,
+    hidden       = fit$hidden,
+    dropout      = fit$dropout,
     dk           = fit$dk,
     knot_grid    = fit$knot_grid,
     scaler       = fit$scaler,
@@ -54,7 +65,8 @@ save_swrc_model <- function(fit,
     pf_left      = fit$pf_left,
     pf_right     = fit$pf_right,
     best_epoch   = fit$best_epoch,
-    lambdas      = fit$lambdas
+    lambdas      = fit$lambdas,
+    s3_form      = fit$s3_form
   )
   saveRDS(meta, meta_path)
 
@@ -74,15 +86,23 @@ save_swrc_model <- function(fit,
 #'   `"./models/swrc"`).
 #' @param name Stem name used when saving (default `"swrc_model"`).
 #'
-#' @return A `swrc_fit` object (without `history` or `param_model`).
+#' @return A `swrc_fit` object carrying every field [fit_swrc()] returns
+#'   except `history`, which is not persisted. `param_model` is rebuilt, but
+#'   on a model saved with `monotone = FALSE` its `theta_s` output was never
+#'   trained, which is why [predict_theta_s()] refuses such a model.
 #'
 #' @examples
 #' \donttest{
 #' if (reticulate::py_module_available("tensorflow")) {
-#'   df  <- prepare_swrc_data(swrc_example, depth_col = "depth")
-#'   fit <- fit_swrc(df,
-#'                   x_inputs = c("clay", "silt", "bd_gcm3", "soc", "Depth_num"),
-#'                   epochs = 2L, verbose = FALSE)
+#'   # A deliberately small, fast fit: 20 pedons, K = 16 and 50 collocation
+#'   # points per residual set. The point here is the interface, not the
+#'   # model -- see the vignette for a realistic configuration.
+#'   d  <- prepare_swrc_data(swrc_example, depth_col = "depth")
+#'   d  <- d[d$PEDON_ID %in% utils::head(unique(d$PEDON_ID), 20L), ]
+#'   x  <- c("clay", "silt", "bd_gcm3", "soc", "Depth_num")
+#'   SM <- list(K = 16L, S1 = 50L, S2 = 50L, S3 = 50L, S4 = 50L,
+#'              epochs = 2L, verbose = FALSE)
+#'   fit <- do.call(fit_swrc, c(list(train_df = d, x_inputs = x), SM))
 #'   save_swrc_model(fit, dir = tempdir(), name = "model_test")
 #'   fit2 <- load_swrc_model(tempdir(), "model_test")
 #' }
@@ -101,9 +121,18 @@ load_swrc_model <- function(dir  = "./models/swrc",
 
   meta <- readRDS(meta_path)
 
+  ## Metadata written before these fields existed implies the old defaults,
+  ## which were the only architecture the package could then produce.
+  mono <- if (is.null(meta$monotone)) TRUE        else isTRUE(meta$monotone)
+  hid  <- if (is.null(meta$hidden))   c(128L, 64L) else meta$hidden
+  drp  <- if (is.null(meta$dropout))  0.10         else meta$dropout
+
   mods <- build_swrc_model(
     n_covariates = meta$n_covariates,
-    K            = meta$K
+    K            = meta$K,
+    monotone     = mono,
+    hidden       = hid,
+    dropout      = drp
   )
   mods$theta_model$load_weights(wt_path)
 
@@ -111,6 +140,9 @@ load_swrc_model <- function(dir  = "./models/swrc",
     list(
       theta_model  = mods$theta_model,
       param_model  = mods$param_model,
+      monotone     = mono,
+      hidden       = hid,
+      dropout      = drp,
       x_inputs     = meta$x_inputs,
       scaler       = meta$scaler,
       K            = meta$K,
@@ -121,6 +153,9 @@ load_swrc_model <- function(dir  = "./models/swrc",
       theta_factor = meta$theta_factor,
       best_epoch   = meta$best_epoch,
       lambdas      = meta$lambdas,
+      ## absent in models saved before s3_form existed; they used the
+      ## published inequality form
+      s3_form      = if (is.null(meta$s3_form)) "inequality" else meta$s3_form,
       history      = NULL
     ),
     class = "swrc_fit"
@@ -131,6 +166,11 @@ load_swrc_model <- function(dir  = "./models/swrc",
 #'
 #' @param dir  Directory path.
 #' @param name Model stem name.
+#'
+#' @examples
+#' # FALSE for an empty directory: both the weights and the metadata file
+#' # must be present for a model to count as loadable.
+#' swrc_model_exists(dir = tempdir(), name = "no_such_model")
 #'
 #' @return Logical scalar.
 #'

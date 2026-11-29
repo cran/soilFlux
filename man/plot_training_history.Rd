@@ -8,6 +8,7 @@ plot_training_history(
   fit,
   loss_col = "loss",
   val_col = "val_mse",
+  log_scale = TRUE,
   base_size = 12
 )
 }
@@ -19,6 +20,9 @@ plot_training_history(
 \item{val_col}{Validation loss column (default \code{"val_mse"}).
 Pass \code{NULL} to omit.}
 
+\item{log_scale}{Logical; apply \code{log1p} transformation to the y-axis
+(default \code{TRUE}).}
+
 \item{base_size}{Base font size (default \code{12}).}
 }
 \value{
@@ -26,5 +30,19 @@ A \code{ggplot} object.
 }
 \description{
 Plots the per-epoch training and (optionally) validation loss from the
-\code{history} slot of a \code{swrc_fit} object.
+\code{history} slot of a \code{swrc_fit} object.  A log(1 + x) y-axis is used so
+that both the (larger) composite training loss and the (small) validation
+MSE remain clearly visible on the same panel.
+}
+\examples{
+# plot_training_history() reads only `fit$history`, so a minimal
+# swrc_fit carrying one is enough to draw the curve without TensorFlow.
+h <- data.frame(
+  epoch   = 1:20,
+  loss    = 1 / (1:20),
+  val_mse = 1 / (1:20) + 0.01
+)
+fake <- structure(list(history = h), class = "swrc_fit")
+plot_training_history(fake)
+
 }

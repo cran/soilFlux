@@ -24,6 +24,8 @@ NULL
 #' @param lambda4      S2 non-negativity weight (default `1000.0`).
 #' @param lambda5      S3 non-positivity weight (default `1000.0`).
 #' @param lambda6      S4 saturation weight (default `1.0`).
+#' @param s3_form      Form of the S3 dry-end residual, `"inequality"`
+#'   (default, as published) or `"equality"`; see [compute_physics_loss()].
 #' @param res_tensors  Named list of physics residual tensors (output of
 #'   [residual_to_tensors()]).
 #' @param pf_left      Left boundary of pF domain (default `-2`).
@@ -41,10 +43,12 @@ make_train_step <- function(theta_model, optimizer,
                             lambda4      = 1000.0,
                             lambda5      = 1000.0,
                             lambda6      = 1.0,
+                            s3_form      = c("inequality", "equality"),
                             res_tensors,
                             pf_left      = -2.0,
                             pf_right     =  7.6) {
-  tf <- tensorflow::tf
+  tf      <- tensorflow::tf
+  s3_form <- match.arg(s3_form)
 
   pf_left_tf  <- tf$constant(as.numeric(pf_left),  tf$float32)
   pf_right_tf <- tf$constant(as.numeric(pf_right), tf$float32)
@@ -86,6 +90,7 @@ make_train_step <- function(theta_model, optimizer,
         lambda4     = lambda4,
         lambda5     = lambda5,
         lambda6     = lambda6,
+        s3_form     = s3_form,
         pf_left     = pf_left,
         pf_right    = pf_right,
         training    = TRUE
@@ -136,6 +141,13 @@ make_train_step <- function(theta_model, optimizer,
 #' @param patience     Early-stopping patience in multiples of 5 epochs
 #'   (default `5`).
 #' @param K            Number of knot points (default `64L`).
+#' @param monotone     Logical scalar. Passed to [build_swrc_model()]. `TRUE`
+#'   (default) uses the monotone integral head, which guarantees
+#'   \eqn{\partial \theta / \partial pF \le 0}; `FALSE` fits the same
+#'   backbone with a free output head, as an ablation control. It is not a
+#'   modelling recommendation, and `predict_theta_s()` refuses to run on a
+#'   model fitted with `FALSE`, because \eqn{\theta_s} is then not
+#'   identified.
 #' @param lambdas      Named list of loss weights; use [norouzi_lambdas()]
 #'   to generate (default: `norouzi_lambdas("norouzi")`).
 #' @param S1,S2,S3,S4 Residual set sizes (defaults: 1500, 500, 500, 1500).
@@ -145,9 +157,21 @@ make_train_step <- function(theta_model, optimizer,
 #' @param pF1_neg      pF threshold for S3 (default `7.6`).
 #' @param pF_sat_min   Lower pF for S4 (default `-2.0`).
 #' @param pF_sat_max   Upper pF for S4 (default `-0.3`).
+#' @param s3_form      Form of the S3 dry-end residual, `"inequality"`
+#'   (default, reproducing Norouzi et al. 2025) or `"equality"`, which pins
+#'   theta(pF1) at zero instead of merely bounding it above. See
+#'   [compute_physics_loss()] for why the two differ in their consequences.
 #' @param wet_split_cm Matric head (cm) separating wet/dry end (default `4.2`).
-#' @param w_wet        Sample weight for wet observations (default `1.0`).
-#' @param w_dry        Sample weight for dry observations (default `1.0`).
+#' @param w_wet        Per-observation sample weight for wet observations
+#'   (default `1.0`). Note that this is a *second* wet/dry weighting: it is
+#'   applied to each observation inside the data loss, which `lambdas`
+#'   already weights by term through `lambda_wet` and `lambda_dry`. Both
+#'   split the data at the same `wet_split_cm`, so the two multiply.
+#'   Leaving these at `1.0` and changing `lambdas` is the published
+#'   behaviour; setting `w_dry = 10` on top of `lambda_dry = 10` weights the
+#'   dry end a hundredfold, not tenfold.
+#' @param w_dry        Per-observation sample weight for dry observations
+#'   (default `1.0`). See `w_wet`.
 #' @param pf_left      Left pF domain boundary (default `-2.0`).
 #' @param pf_right     Right pF domain boundary (default `7.6`).
 #' @param seed         Random seed (default `123`).
@@ -157,6 +181,9 @@ make_train_step <- function(theta_model, optimizer,
 #'   \describe{
 #'     \item{`theta_model`}{The fitted Keras model.}
 #'     \item{`param_model`}{The theta_s extractor model.}
+#'     \item{`monotone`}{Whether the monotone integral head was used.}
+#'     \item{`hidden`,`dropout`}{Architecture settings, kept so that
+#'       [save_swrc_model()] can rebuild the identical graph.}
 #'     \item{`x_inputs`}{Covariate names used.}
 #'     \item{`scaler`}{Fitted min-max scaler.}
 #'     \item{`K`}{Number of knot points.}
@@ -172,10 +199,34 @@ make_train_step <- function(theta_model, optimizer,
 #' @examples
 #' \donttest{
 #' if (reticulate::py_module_available("tensorflow")) {
-#'   df  <- prepare_swrc_data(swrc_example, depth_col = "depth")
-#'   fit <- fit_swrc(df,
-#'                   x_inputs = c("clay", "silt", "bd_gcm3", "soc", "Depth_num"),
-#'                   epochs = 2L, verbose = FALSE)
+#'   # Deliberately small and fast: 20 pedons, K = 16, 50 collocation
+#'   # points per residual set, 2 epochs. These settings demonstrate the
+#'   # interface and fit nothing worth using; the vignette has a realistic
+#'   # configuration.
+#'   d  <- prepare_swrc_data(swrc_example, depth_col = "depth")
+#'   d  <- d[d$PEDON_ID %in% utils::head(unique(d$PEDON_ID), 20L), ]
+#'   x  <- c("clay", "silt", "bd_gcm3", "soc", "Depth_num")
+#'   SM <- list(K = 16L, S1 = 50L, S2 = 50L, S3 = 50L, S4 = 50L,
+#'              epochs = 2L, verbose = FALSE)
+#'
+#'   # Published configuration: monotone head, inequality S3.
+#'   fit <- do.call(fit_swrc, c(list(train_df = d, x_inputs = x), SM))
+#'   fit
+#'
+#'   # S3 as an equality instead. The published inequality is satisfied by
+#'   # any non-positive value, so under a decreasing curve it drives the
+#'   # whole dry end below zero and collides with S2; the equality pins
+#'   # theta(pF 7.6) at zero and removes that conflict.
+#'   eq <- do.call(fit_swrc,
+#'                 c(list(train_df = d, x_inputs = x,
+#'                        s3_form = "equality"), SM))
+#'
+#'   # Ablation control: same backbone, free output head. Use it to measure
+#'   # what the monotone architecture contributes; it is not a modelling
+#'   # recommendation, and theta_s is not identified in such a fit.
+#'   free <- do.call(fit_swrc,
+#'                   c(list(train_df = d, x_inputs = x,
+#'                          monotone = FALSE), SM))
 #' }
 #' }
 #'
@@ -190,11 +241,13 @@ fit_swrc <- function(train_df,
                      batch_size   = 256L,
                      patience     = 5L,
                      K            = 64L,
+                     monotone     = TRUE,
                      lambdas      = norouzi_lambdas("norouzi"),
                      S1 = 1500L, S2 = 500L, S3 = 500L, S4 = 1500L,
                      pF_lin_min   = 5.0,  pF_lin_max = 7.6,
                      pF0_pos      = 6.2,  pF1_neg    = 7.6,
                      pF_sat_min   = -2.0, pF_sat_max = -0.3,
+                     s3_form      = c("inequality", "equality"),
                      wet_split_cm = 4.2,
                      w_wet        = 1.0,
                      w_dry        = 1.0,
@@ -203,9 +256,25 @@ fit_swrc <- function(train_df,
                      seed         = 123L,
                      verbose      = TRUE) {
 
-  set.seed(seed)
-  tf    <- tensorflow::tf
+  ## Validate before touching reticulate: `tensorflow::tf` initialises Python,
+  ## so checking arguments first means a bad call is rejected with a useful
+  ## message even where TensorFlow is absent.
+  ##
+  ## monotone gates the output head and is read back with isFALSE() by
+  ## predict_theta_s(), print() and summary(). isFALSE() is FALSE for any
+  ## non-logical value, so an unvalidated monotone would make those guards
+  ## silently wrong.
+  s3_form  <- match.arg(s3_form)
   x_inputs <- as.character(x_inputs)
+  stopifnot(
+    is.data.frame(train_df),
+    length(x_inputs) >= 1L,
+    is.null(val_df) || is.data.frame(val_df),
+    is.logical(monotone), length(monotone) == 1L, !is.na(monotone)
+  )
+
+  set.seed(seed)
+  tf <- tensorflow::tf
 
   # --- Fit scaler on training data ---
   scaler <- fit_minmax(train_df, x_inputs)
@@ -231,10 +300,11 @@ fit_swrc <- function(train_df,
 
   # --- Build model ---
   mods        <- build_swrc_model(n_covariates = length(x_inputs),
-                                  hidden = hidden, dropout = dropout, K = K)
+                                  hidden = hidden, dropout = dropout, K = K,
+                                  monotone = monotone)
   theta_model <- mods$theta_model
   dk          <- mods$dk
-  optimizer   <- tf$keras$optimizers$Adam(learning_rate = lr)
+  optimizer   <- tf$keras$optimizers$Adam(learning_rate = lr, clipnorm = 1.0)
 
   # --- Build physics residual sets ---
   train_raw <- as.data.frame(
@@ -266,6 +336,7 @@ fit_swrc <- function(train_df,
     lambda4      = lambdas$lambda4,
     lambda5      = lambdas$lambda5,
     lambda6      = lambdas$lambda6,
+    s3_form      = s3_form,
     res_tensors  = res_tensors,
     pf_left      = pf_left,
     pf_right     = pf_right
@@ -325,6 +396,24 @@ fit_swrc <- function(train_df,
         ))
     }
 
+    ## A non-finite epoch loss means the weights are already NaN: the data
+    ## loss is a sum over each batch, so one bad value poisons every
+    ## parameter in a single step and nothing downstream can recover. Before
+    ## this check the loop ran to the last epoch, early stopping never fired
+    ## (`NaN < Inf` is not TRUE, so no "best" weights were ever stored) and
+    ## fit_swrc() returned a model that predicted NaN for every input while
+    ## reporting nothing wrong. Stop loudly instead.
+    if (!is.finite(ep_loss))
+      rlang::abort(paste0(
+        "Training diverged: the loss is not finite at epoch ", ep, ".\n",
+        "Every weight is now NaN and the fit cannot be recovered. Usual causes:\n",
+        "  * non-finite targets or covariates reaching the loss (make_obs_matrices() ",
+        "drops rows with a missing covariate, head or theta_n -- check for other ",
+        "non-finite values, e.g. an infinite matric_head);\n",
+        "  * exploding gradients: lower `lr`, or lower the physics weights in ",
+        "`lambdas` (lambda4 and lambda5 default to 1000)."
+      ))
+
     # Validation every 5 epochs
     val_mse <- NA_real_
     if (ep %% 5L == 0L) {
@@ -366,6 +455,9 @@ fit_swrc <- function(train_df,
     list(
       theta_model  = theta_model,
       param_model  = mods$param_model,
+      monotone     = monotone,
+      hidden       = hidden,
+      dropout      = dropout,
       x_inputs     = x_inputs,
       scaler       = scaler,
       K            = K,
@@ -376,6 +468,7 @@ fit_swrc <- function(train_df,
       theta_factor = theta_factor,
       best_epoch   = best_ep,
       lambdas      = lambdas,
+      s3_form      = s3_form,
       history      = history
     ),
     class = "swrc_fit"
@@ -390,10 +483,16 @@ fit_swrc <- function(train_df,
 #' @export
 print.swrc_fit <- function(x, ...) {
   cat("CNN1D SWRC fit (Norouzi et al. 2025)\n")
+  cat("  Head       :", if (isFALSE(x$monotone))
+        "free (ablation; theta_s is NOT identified)" else
+        "monotone integral", "\n")
   cat("  Covariates :", paste(x$x_inputs, collapse = ", "), "\n")
   cat("  K (knots)  :", x$K, "\n")
   cat("  Best epoch :", x$best_epoch, "\n")
   cat("  pF domain  : [", x$pf_left, ",", x$pf_right, "]\n")
+  cat("  S3 residual:", if (identical(x$s3_form, "equality"))
+        "theta(pF1) == 0 (equality)" else
+        "theta(pF1) <= 0 (as published)", "\n")
   invisible(x)
 }
 
@@ -406,6 +505,9 @@ print.swrc_fit <- function(x, ...) {
 #' @export
 summary.swrc_fit <- function(object, ...) {
   cat("=== soilFlux: swrc_fit object ===\n")
+  cat("Output head :", if (isFALSE(object$monotone))
+        "free (ablation; theta_s is NOT identified)" else
+        "monotone integral", "\n")
   cat("Covariates  :", paste(object$x_inputs, collapse = ", "), "\n")
   cat("Knots (K)   :", object$K, "\n")
   cat("Best epoch  :", object$best_epoch, "\n")
@@ -418,5 +520,8 @@ summary.swrc_fit <- function(object, ...) {
   cat("  lambda4    :", object$lambdas$lambda4,    "\n")
   cat("  lambda5    :", object$lambdas$lambda5,    "\n")
   cat("  lambda6    :", object$lambdas$lambda6,    "\n")
+  cat("  S3 form    :", if (identical(object$s3_form, "equality"))
+        "equality, theta(pF1) == 0" else
+        "inequality, theta(pF1) <= 0 (as published)", "\n")
   invisible(object)
 }
